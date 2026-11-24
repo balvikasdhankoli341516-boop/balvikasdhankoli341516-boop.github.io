@@ -13,6 +13,8 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  
 
   <style>
     * { box-sizing: border-box; }
@@ -7008,5 +7010,155 @@ Capital of Rajasthan is? | Jodhpur | Udaipur | Jaipur | Ajmer | C</textarea>
       }
     };
   </script>
+    <!-- ====== FIREBASE AUTH ADMIN SECURITY PATCH ====== -->
+  <script>
+    (function () {
+      const AUTHORIZED_ADMIN_UID = "C0b7YszbrRNLL6ulvhmCXTqROIx2";
+
+      // 1. ऐप के अंदर से Password Change फीचर पूरी तरह बंद करें
+      window.openAdminCredentialsModal = function () {
+        showCustomAlert(
+          "सुरक्षा के लिए ऐप के अंदर से Admin Password बदलने का ऑप्शन बंद कर दिया गया है। पासवर्ड सिर्फ Firebase Console से बदला जा सकता है।",
+          "Security Locked",
+          "INFO"
+        );
+      };
+      window.saveNewAdminCredentials = function () {};
+
+      window.addEventListener("DOMContentLoaded", () => {
+        document.querySelectorAll('button[onclick="openAdminCredentialsModal()"]').forEach(btn => btn.remove());
+        const credModal = document.getElementById("adminCredentialsModal");
+        if (credModal) credModal.remove();
+      });
+
+      // 2. बिना असली Firebase Auth Token के Admin Panel न खुले
+      const _origStartAdminSession = window.startAdminSession;
+      window.startAdminSession = function () {
+        if (typeof firebase.auth !== "function") {
+          return showCustomAlert("कृपया <head> में firebase-auth-compat.js स्क्रिप्ट जोड़ें।", "Auth SDK Missing", "DANGER");
+        }
+        const cur = firebase.auth().currentUser;
+        if (cur && cur.uid === AUTHORIZED_ADMIN_UID) {
+          return _origStartAdminSession();
+        }
+        const unsub = firebase.auth().onAuthStateChanged(user => {
+          unsub();
+          if (user && user.uid === AUTHORIZED_ADMIN_UID) {
+            _origStartAdminSession();
+          } else {
+            window.logoutUser();
+          }
+        });
+      };
+
+      // 3. Logout पर सर्वर से भी Firebase Auth SignOut करें
+      const _origLogoutUser = window.logoutUser;
+      window.logoutUser = function () {
+        if (typeof firebase.auth === "function" && firebase.auth().currentUser) {
+          firebase.auth().signOut().catch(() => {});
+        }
+        return _origLogoutUser();
+      };
+
+      // 4. नया सुरक्षित लॉगिन (Admin = Firebase Auth Email, Student = GSSS / SCH ID)
+      window.executePortalLogin = async function () {
+        const rawInput = document.getElementById("loginUserId").value.trim();
+        const userId = rawInput.toUpperCase();
+        const pass = document.getElementById("loginPassword").value.trim();
+        if (!rawInput || !pass) {
+          return showCustomAlert("Please enter both ID and Password.", "Missing Details", "DANGER");
+        }
+
+        const loginBtn = document.getElementById("btnMainLogin");
+        if (loginBtn) { loginBtn.disabled = true; loginBtn.innerText = "Verifying..."; }
+
+        try {
+          // A. ADMIN LOGIN (Email ID से Firebase Auth के जरिए)
+          if (rawInput.includes("@")) {
+            if (typeof firebase.auth !== "function") {
+              return showCustomAlert("कृपया <head> में firebase-auth-compat.js स्क्रिप्ट जोड़ें।", "Auth SDK Missing", "DANGER");
+            }
+            try {
+              const cred = await firebase.auth().signInWithEmailAndPassword(rawInput, pass);
+              if (!cred.user || cred.user.uid !== AUTHORIZED_ADMIN_UID) {
+                await firebase.auth().signOut();
+                return showCustomAlert("Unauthorized Admin Account!", "Access Denied", "DANGER");
+              }
+              const nowTs = Date.now();
+              localStorage.setItem("GSSS_ADMIN_LOGGED_IN", "true");
+              localStorage.setItem("GSSS_ADMIN_LOGIN_TS", String(nowTs));
+              adminSessionOpenedAt = nowTs;
+              await db.ref("adminConfig/lastLoginActivity").set({
+                deviceId: getMyAdminDeviceId(),
+                deviceName: navigator.platform || "Mobile/Browser",
+                loginTime: new Date().toLocaleString("en-IN"),
+                timestamp: nowTs
+              });
+              window.startAdminSession();
+              return;
+            } catch (authErr) {
+              return showCustomAlert("गलत Admin Email या Password!", "Admin Login Failed", "DANGER");
+            }
+          }
+
+          // B. ENROLLED STUDENT LOGIN (GSSS-Series)
+          if (!userId.startsWith("SCH-")) {
+            const stuSnap = await db.ref(`students/${userId}`).once("value");
+            const stu = stuSnap.val();
+            if (stu && stu.status !== "LEFT" && (stu.password === pass || stu.dob === pass)) {
+              const token = `DEV_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              localStorage.setItem("GSSS_SAVED_STUDENT_ID", stu.masterId);
+              localStorage.setItem("GSSS_SAVED_DEVICE_TOKEN", token);
+              await db.ref(`students/${stu.masterId}/sessionState`).set({
+                token: token,
+                lockedByPrimary: false,
+                updatedAt: Date.now()
+              });
+              await db.ref(`students/${stu.masterId}/activeSessionToken`).set(token);
+              startStudentSession({ ...stu, isScholarshipOnly: false }, token);
+              return;
+            }
+          }
+
+          // C. SCHOLARSHIP CANDIDATE LOGIN (SCH-Series)
+          const schSnap = await db.ref(`scholarship/candidates/${userId}`).once("value");
+          const schStu = schSnap.val();
+          if (schStu && (schStu.password === pass || schStu.dob === pass)) {
+            if (schStu.convertedMasterId) {
+              const permSnap = await db.ref(`students/${schStu.convertedMasterId}`).once("value");
+              const permStu = permSnap.val();
+              if (permStu) {
+                const token = `DEV_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                localStorage.setItem("GSSS_SAVED_STUDENT_ID", permStu.masterId);
+                localStorage.setItem("GSSS_SAVED_DEVICE_TOKEN", token);
+                await db.ref(`students/${permStu.masterId}/sessionState`).set({ token, lockedByPrimary: false, updatedAt: Date.now() });
+                await db.ref(`students/${permStu.masterId}/activeSessionToken`).set(token);
+                await showCustomAlert(`Congratulations! Your Scholarship ID was promoted to Permanent Master ID: ${permStu.masterId}.`, "Permanent Account", "SUCCESS");
+                startStudentSession({ ...permStu, isScholarshipOnly: false }, token);
+                return;
+              }
+            }
+            const token = `DEV_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            localStorage.setItem("GSSS_SAVED_STUDENT_ID", schStu.masterId);
+            localStorage.setItem("GSSS_SAVED_DEVICE_TOKEN", token);
+            await db.ref(`scholarship/candidates/${schStu.masterId}/sessionState`).set({ token, lockedByPrimary: false, updatedAt: Date.now() });
+            await db.ref(`scholarship/candidates/${schStu.masterId}/activeSessionToken`).set(token);
+            startStudentSession({ ...schStu, isScholarshipOnly: true }, token);
+            return;
+          }
+
+          await showCustomAlert("Invalid Student ID (GSSS-... / SCH-...) or Password!", "Login Failed", "DANGER");
+        } catch (err) {
+          await showCustomAlert("Login Error: " + (err.message || "Permission Denied"), "Error", "DANGER");
+        } finally {
+          if (loginBtn) {
+            loginBtn.disabled = false;
+            loginBtn.innerHTML = `<i class="fa-solid fa-right-to-bracket"></i> Secure Login to App`;
+          }
+        }
+      };
+    })();
+  </script>
+  
 </body>
 </html>
