@@ -76,8 +76,6 @@ jobs:
               fallback.save(out_path, format="PNG")
           PYEOF
 
-          keytool -genkey -v -keystore android-app/app/gurukul-key.jks -keyalg RSA -keysize 2048 -validity 10000 -alias gurukul -storepass gurukul123 -keypass gurukul123 -dname "CN=Gurukul School Dhankoli, OU=Education, O=GSSS, L=Dhankoli, S=Rajasthan, C=IN"
-
           cat << 'EOF' > android-app/settings.gradle
           rootProject.name = "GurukulSchoolDhankoli"
           include ':app'
@@ -114,9 +112,9 @@ jobs:
               signingConfigs {
                   release {
                       storeFile file("gurukul-key.jks")
-                      storePassword "gurukul123"
-                      keyAlias "gurukul"
-                      keyPassword "gurukul123"
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
                   }
               }
               buildTypes {
@@ -404,7 +402,7 @@ jobs:
                           }
                       }
 
-                       if (isFirstSync || anyUpdate) {
+                      if (isFirstSync || anyUpdate) {
                           editor.putBoolean("initialSyncDone", true);
                           editor.commit();
                       }
@@ -620,7 +618,7 @@ jobs:
                           });
                       }
 
-                       // Native Android PDF Downloader (Saves ID Card, Result, Test, Admit Card, Fee PDF to Downloads!)
+                      //Native Android PDF Downloader (Saves ID Card, Result, Test, Admit Card, Fee PDF to Downloads!)
                       @JavascriptInterface
                       public void downloadBase64Pdf(final String base64Data, final String fileName) {
                           runOnUiThread(() -> {
@@ -721,7 +719,7 @@ jobs:
                       }
                   });
 
-                  webView.setWebChromeClient(new WebChromeClient() {
+                  webView.setWebChromeClient(new WebViewClient() {
                       @Override
                       public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
                           callback.invoke(origin, true, false);
@@ -761,7 +759,17 @@ jobs:
 
       - name: Build Signed Release APK & Play Store AAB
         working-directory: ./android-app
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Error: Signing secrets missing in GitHub repository settings!"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > app/gurukul-key.jks
           gradle assembleRelease bundleRelease
 
       - name: Upload Ready APK (For Direct Phone Install)
