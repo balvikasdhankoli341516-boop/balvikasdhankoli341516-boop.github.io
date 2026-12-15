@@ -719,7 +719,7 @@ jobs:
                       }
                   });
 
-                  webView.setWebChromeClient(new WebViewClient() {
+                  webView.setWebChromeClient(new WebChromeClient() {  
                       @Override
                       public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
                           callback.invoke(origin, true, false);
